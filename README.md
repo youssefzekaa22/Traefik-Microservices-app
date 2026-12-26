@@ -1,6 +1,10 @@
-# Microservices Demo — Traefik + Flask + PostgreSQL + Redis
+# Traefik microservices platform
 
-Implements the architecture:
+A small application split into three Flask services and an Nginx frontend, sitting behind a single Traefik entry point with Redis caching. I built it to learn what changes when you move from Docker Compose to Kubernetes, and then moved it: PostgreSQL and Redis became StatefulSets with a PersistentVolumeClaim each, and CPU-based Horizontal Pod Autoscalers took the services from 2 to 10 pods under load. A Kubernetes CronJob dumps PostgreSQL to a PersistentVolume every night at 02:00.
+
+**Why it exists:** to answer one question properly, "what breaks when this leaves Compose?" Routing, service discovery, stateful data and autoscaling all behave differently, and I wanted the differences to show up on something small enough to reason about.
+
+## Architecture
 
 ```
 Internet → Traefik (:80 / :8080) → frontend (:3000)
@@ -29,7 +33,19 @@ Routing is done entirely with **Traefik Docker labels** — no static Traefik co
 
 `user-service`/`product-service` sit on both the `web` network (so Traefik can reach them) and the `backend` network (so they can reach Postgres/Redis and each other without being exposed publicly).
 
-## Run it
+## On Kubernetes
+
+Everything runs in the `app4` namespace, described entirely by the manifests in this repository:
+
+- **Stateful data.** PostgreSQL 16 and Redis 7 are StatefulSets, one replica each, with a `volumeClaimTemplate` per pod (500Mi for the database, 1Gi for Redis) so the data survives a pod being replaced. Redis runs with `--appendonly yes`.
+- **Stateless services.** `user-service`, `product-service` and `order-service` are Deployments at 3 replicas each; the frontend runs one. Every container declares CPU and memory requests and limits.
+- **Autoscaling.** Three HorizontalPodAutoscalers (`autoscaling/v2`), one per Flask service: minimum 2 pods, maximum 10, targeting 50% CPU utilisation.
+- **Backups.** A `batch/v1` CronJob (`db-backup`) runs `pg_dump` against the `db-service` every night at `0 2 * * *`, writing to a PersistentVolumeClaim, with the database password read from a Kubernetes Secret rather than written into the manifest.
+- **Health.** The database runs a `pg_isready` liveness probe and Redis a `redis-cli ping`. The Flask Deployments do not have readiness or liveness probes yet; see the last section.
+
+Configuration is split the way Kubernetes expects it: non-secret values in a ConfigMap, credentials in a Secret, database initialisation scripts mounted from a ConfigMap into `/docker-entrypoint-initdb.d`.
+
+## Run it locally
 
 ```bash
 cd microservices-project
@@ -81,12 +97,20 @@ curl http://localhost/api/orders/1
 4. The order is cached in Redis (`order:<id>`, 30s TTL) and the `orders:all`
    list cache is invalidated so the next list call reflects the new order.
 
-## Notes / next steps for production
+## Results
 
-- Traefik's dashboard (`--api.insecure=true`) is enabled for local dev only — disable it
-  or put it behind auth before deploying anywhere public.
-- Add HTTPS via Traefik's Let's Encrypt resolver for a real domain.
-- Add a healthcheck-based `depends_on` + retry/backoff in `order-service`'s HTTP calls
-  to the other two services for resilience during rolling restarts.
-- Swap the hardcoded DB credentials for secrets (Docker secrets / Vault / env files
-  excluded from version control).
+- **Scaled from 2 to 10 pods in about 76 seconds** under CPU load, driven by the HPA at a 50% utilisation target.
+- **Stateful data survived the move**: PostgreSQL and Redis run as StatefulSets with a PVC each rather than as pods sharing a volume.
+- **Backups run on a schedule, not by hand**: the CronJob dumps PostgreSQL every night at 02:00 into a PersistentVolume, password from a Secret.
+- **The whole platform is reproducible from the manifests**: one namespace, no click-ops.
+
+## What I would do differently
+
+- **Put a real load generator in the repo.** "About 76 seconds" only means something next to the load that produced it, and that command is not committed.
+- **Add readiness and liveness probes to the Flask services.** Right now only the datastores have them, so a pod that is up but not ready still receives traffic.
+- **Use a queue for the service-to-service calls.** Three Flask services behind one router taught me where synchronous hops hurt under load.
+- **Add metrics and dashboards, not just an HPA.** Scaling on CPU alone hides the failures that matter, like a slow database.
+- **Pin the Traefik version and its config as code.** Router configuration that lives in annotations drifts quietly.
+- **Test the restore, not just the dump.** A nightly dump that has never been restored is a guess; the next step is a second job that restores the latest dump into a scratch database and checks it.
+- **Keep Compose and Kubernetes manifests in step.** Once they diverge, local runs stop predicting cluster behaviour, and that is the whole point of having both.
+- **Close the gaps before this is public-facing:** Traefik's dashboard runs with `--api.insecure=true` for local dev and needs auth or disabling, HTTPS should come from Traefik's Let's Encrypt resolver, and `order-service`'s HTTP calls to the other two services need retry and backoff so a rolling restart does not fail requests.
