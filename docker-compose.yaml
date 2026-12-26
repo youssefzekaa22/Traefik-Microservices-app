@@ -1,0 +1,82 @@
+services:
+  traefik:
+    image: traefik:latest
+    environment:
+       - DOCKER_API_VERSION=1.44
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--api.dashboard=true"
+      - "--api.insecure=true"
+    ports:
+      - "8080:80"
+      - "8081:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  postgres:
+    image: postgres:16
+    env_file:
+      - .env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - redisdata:/data
+    command: redis-server --appendonly yes
+
+  user-service:
+    image: user-service:latest
+    env_file:
+      -  .env
+      - ./user-service/.env
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.users.rule=PathPrefix(`/api/users`)"
+      - "traefik.http.routers.users.priority=10"
+      - "traefik.http.middlewares.strip-users.stripprefix.prefixes=/api/users"
+      - "traefik.http.routers.users.middlewares=strip-users"
+      - "traefik.http.services.users.loadbalancer.server.port=5000"
+
+  product-service:
+    image: product-service:latest
+    env_file:
+      - .env
+      - ./product-service/.env
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.products.rule=PathPrefix(`/api/products`)"
+      - "traefik.http.routers.products.priority=10"
+      - "traefik.http.middlewares.strip-products.stripprefix.prefixes=/api/products"
+      - "traefik.http.routers.products.middlewares=strip-products"
+      - "traefik.http.services.products.loadbalancer.server.port=5001"
+
+  order-service:
+    image: order-service:latest
+    env_file:
+      -  .env
+      - ./order-service/.env
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)"
+      - "traefik.http.routers.orders.priority=10"
+      - "traefik.http.middlewares.strip-orders.stripprefix.prefixes=/api/orders"
+      - "traefik.http.routers.orders.middlewares=strip-orders"
+      - "traefik.http.services.orders.loadbalancer.server.port=5002"
+
+  frontend:
+    image: front-service:latest
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.frontend.rule=PathPrefix(`/`)"
+      - "traefik.http.routers.frontend.priority=1"
+      - "traefik.http.services.frontend.loadbalancer.server.port=3000"
+
+volumes:
+  postgres_data:
+  redisdata:

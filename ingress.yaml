@@ -1,0 +1,65 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-api
+  namespace: app4
+spec:
+  stripPrefix:
+    prefixes:
+      - /api/users
+      - /api/products
+      - /api/orders
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-api-ingress
+  namespace: app4
+annotation:
+  traefik.ingress.kubernetes.io slash router.middlewares = app4-strip-api at kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: microservices-app.local
+    http:
+      paths:
+      - path: /api/users
+        pathType: Prefix
+        backend:
+          service:
+            name: user-service
+            port:
+              number: 5000
+      - path: /api/products
+        pathType: Prefix
+        backend:
+          service:
+            name: product-service
+            port:
+              number: 5001
+      - path: /api/orders
+        pathType: Prefix
+        backend:
+          service:
+            name: order-service
+            port:
+              number: 5002
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-frontend-ingress
+  namespace: app4
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: microservices-app.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend-service
+            port:
+              number: 3000
