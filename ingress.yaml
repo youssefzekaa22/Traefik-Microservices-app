@@ -15,8 +15,8 @@ kind: Ingress
 metadata:
   name: app-api-ingress
   namespace: app4
-annotation:
-  traefik.ingress.kubernetes.io slash router.middlewares = app4-strip-api at kubernetescrd
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: app4-strip-api@kubernetescrd
 spec:
   ingressClassName: traefik
   rules:
